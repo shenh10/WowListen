@@ -52,7 +52,7 @@ final class SpeechPipeline {
     void mix(float[] output, float gain) { mixer.mix(output, gain); }
     String captions() { return captions; }
     String status() {
-        if (paused) return "自己说话中 · 全部回放与识别已暂停";
+        if (paused) return "本人声音模式 · 字幕与复述已暂停";
         String extra = mode == 2 && !synthesisStatus.isEmpty() ? " · " + synthesisStatus : "";
         int skipped = utterances.skipped();
         return recognitionStatus + extra

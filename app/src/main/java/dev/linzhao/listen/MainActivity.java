@@ -27,6 +27,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
+import android.widget.Switch;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
@@ -49,6 +50,10 @@ public final class MainActivity extends Activity {
     private Button toggle;
     private TextView status, modeLabel;
     private TextView captions, speechStatus;
+    private TextView selfVoiceStatus;
+    private Switch selfVoiceSwitch;
+    private Button enrollVoice;
+    private boolean updatingSelfVoice;
     private ProgressBar meter;
     private SeekBar reduction, environment, voice, volume;
     private boolean awaitingStart;
@@ -67,6 +72,16 @@ public final class MainActivity extends Activity {
             if (!captions.getText().toString().equals(captionText)) captions.setText(captionText);
             String speechText = pipeline == null ? "开始聆听后启用所选模式" : pipeline.status();
             if (!speechStatus.getText().toString().equals(speechText)) speechStatus.setText(speechText);
+            SelfVoiceDetector detector = ListeningService.selfVoice;
+            boolean hasVoice = detector != null ? detector.hasProfile()
+                    : SpeakerProfile.decode(prefs.getString(SelfVoiceDetector.PROFILE_KEY, "")) != null;
+            updatingSelfVoice = true;
+            selfVoiceSwitch.setChecked(hasVoice && prefs.getBoolean("selfVoiceEnabled", false));
+            selfVoiceSwitch.setEnabled(hasVoice && (detector == null || !detector.enrolling()));
+            updatingSelfVoice = false;
+            String voiceText = detector == null ? (hasVoice ? "已保存本机声纹" : "尚未录入你的声音") : detector.status();
+            if (!selfVoiceStatus.getText().toString().equals(voiceText)) selfVoiceStatus.setText(voiceText);
+            enrollVoice.setText(detector != null && detector.enrolling() ? "取消录入" : "录入 / 更新我的声音（10 秒）");
             handler.postDelayed(this, 300);
         }
     };
@@ -142,6 +157,52 @@ public final class MainActivity extends Activity {
         });
         spacer(root, 26);
 
+        root.addView(text("减少自己的返音", 18, INK, true));
+        selfVoiceSwitch = new Switch(this);
+        selfVoiceSwitch.setText("自动压低我的声音（实验）");
+        selfVoiceSwitch.setTextColor(INK); selfVoiceSwitch.setTextSize(16);
+        selfVoiceSwitch.setMinHeight(dp(52));
+        selfVoiceSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (!updatingSelfVoice) prefs.edit().putBoolean("selfVoiceEnabled", checked).apply();
+        });
+        root.addView(selfVoiceSwitch);
+        selfVoiceStatus = text("尚未录入你的声音", 13, GREEN, false);
+        root.addView(selfVoiceStatus);
+        root.addView(text("先录入你自己的声音。匹配时整路返听都会变小，对方和环境声也会受影响；"
+                + "判断需约 1.25 秒声音片段，开头可能仍有返音。不是只去除你的声轨。", 12, MUTED, false));
+        spacer(root, 12);
+        enrollVoice = button("录入 / 更新我的声音（10 秒）", Color.rgb(229, 233, 225), GREEN);
+        enrollVoice.setOnClickListener(view -> {
+            SelfVoiceDetector detector = ListeningService.selfVoice;
+            if (detector == null || !ListeningService.active) {
+                Toast.makeText(this, "请先连接耳机并开始聆听，再录入声音", Toast.LENGTH_LONG).show();
+            } else if (detector.enrolling()) detector.cancelEnrollment();
+            else showEnrollment();
+        });
+        root.addView(enrollVoice, new LinearLayout.LayoutParams(-1, dp(52)));
+        spacer(root, 8);
+        Button deleteVoice = button("删除本机声纹", Color.rgb(229, 233, 225), GREEN);
+        deleteVoice.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle("删除你的声纹？")
+                .setMessage("删除后关闭自动压低；下次使用需要重新录入。")
+                .setNegativeButton("取消", null).setPositiveButton("删除", (dialog, which) -> {
+                    deleteVoice.setEnabled(false);
+                    new Thread(() -> {
+                        SelfVoiceDetector detector = ListeningService.selfVoice;
+                        boolean success = detector != null ? detector.deleteProfile()
+                                : SelfVoiceDetector.removeSavedProfile(prefs);
+                        handler.post(() -> {
+                            if (isDestroyed()) return;
+                            deleteVoice.setEnabled(true);
+                            Toast.makeText(this, success ? "声纹已删除" : "删除失败，请重试", Toast.LENGTH_SHORT).show();
+                        });
+                    }, "WowListen-DeleteProfile").start();
+                }).show());
+        root.addView(deleteVoice, new LinearLayout.LayoutParams(-1, dp(48)));
+        spacer(root, 12);
+        slider(root, "selfVoiceThreshold", "声纹匹配门槛", "误压低别人时调高，漏掉自己时调低；数值不是识别准确率", 45, 85,
+                new ListeningSettings(prefs).selfVoiceThreshold);
+        spacer(root, 16);
+
         root.addView(text("听原声，或把对话读清楚", 18, INK, true));
         root.addView(text("中文离线识别 · 复述会增加延迟，并改变音色", 12, MUTED, false));
         RadioGroup speechModes = new RadioGroup(this);
@@ -214,8 +275,22 @@ public final class MainActivity extends Activity {
         help.setOnClickListener(view -> showHelp());
         root.addView(help, new LinearLayout.LayoutParams(-1, dp(52)));
         spacer(root, 16);
-        root.addView(text("本机处理 · 不录音存储 · 无联网权限\n" + Build.MANUFACTURER + " " + Build.MODEL
-                + " · Android " + Build.VERSION.RELEASE + " · v0.2.0 · ARM64", 12, MUTED, false));
+        root.addView(text("本机处理 · 不保存原始录音 · 声纹可删除 · 无联网权限\n" + Build.MANUFACTURER + " " + Build.MODEL
+                + " · Android " + Build.VERSION.RELEASE + " · v0.3.0 · ARM64", 12, MUTED, false));
+    }
+
+    private void showEnrollment() {
+        TextView instructions = text("请在安静环境中，只由你自己连续朗读约 10 秒。\n\n"
+                + "可读：今天我想试一试这个声音辅助应用。我会用平时聊天的音量说话，把手机放在日常使用的位置。"
+                + "之后它会尝试认出我的声音，让耳机里的返音轻一些。\n\n"
+                + "录入期间暂停所有回放、字幕和复述。原始录音仅在内存中处理，完成后清除；"
+                + "只在本机保存声纹特征，可随时删除，不上传。", 16, INK, false);
+        instructions.setPadding(dp(20), dp(16), dp(20), dp(16));
+        new AlertDialog.Builder(this).setTitle("录入你自己的声音").setView(instructions)
+                .setNegativeButton("取消", null).setPositiveButton("开始录入", (dialog, which) -> {
+                    SelfVoiceDetector detector = ListeningService.selfVoice;
+                    if (detector != null && ListeningService.active) detector.startEnrollment();
+                }).show();
     }
 
     private void preset(LinearLayout row, String name, int noise, int raw, int clarity) {

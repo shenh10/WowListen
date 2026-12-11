@@ -36,7 +36,8 @@ public final class ListeningService extends Service {
     public static volatile boolean active;
     public static volatile String status = "准备好后，连接耳机开始聆听";
     public static volatile float level;
-    public static volatile boolean selfSpeaking;
+    public static volatile SelfVoiceDetector selfVoice;
+    private SelfVoiceDetector voiceDetector;
     public static volatile SpeechPipeline speech;
     private SpeechPipeline pipeline;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -56,6 +57,8 @@ public final class ListeningService extends Service {
             (p, key) -> {
                 settings = new ListeningSettings(p);
                 if (pipeline != null) pipeline.configure(settings.speechMode, settings.speechRate);
+                if (voiceDetector != null) voiceDetector.configure(settings.selfVoiceEnabled, settings.selfVoiceThreshold);
+                if (voiceDetector != null && SelfVoiceDetector.PROFILE_KEY.equals(key)) voiceDetector.reloadSavedProfile();
             };
     private final AudioDeviceCallback devices = new AudioDeviceCallback() {
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
@@ -133,7 +136,9 @@ public final class ListeningService extends Service {
             wakeLock.acquire(10 * 60 * 1000L);
             running = true;
             active = true;
-            selfSpeaking = false;
+            voiceDetector = new SelfVoiceDetector(getAssets(), prefs);
+            voiceDetector.configure(settings.selfVoiceEnabled, settings.selfVoiceThreshold);
+            selfVoice = voiceDetector;
             pipeline = new SpeechPipeline(getAssets());
             pipeline.configure(settings.speechMode, settings.speechRate);
             speech = pipeline;
@@ -205,6 +210,7 @@ public final class ListeningService extends Service {
             long started = SystemClock.elapsedRealtime(), renewed = started;
             RouteGuard guard = new RouteGuard(selectedId, started);
             boolean wasPaused = false;
+            boolean wasEnrolling = false;
             while (running) {
                 int offset = 0;
                 while (offset < input.length && running) {
@@ -222,17 +228,24 @@ public final class ListeningService extends Service {
                     throw new IllegalStateException("系统未保持手机拾音与指定耳机输出，请检查蓝牙媒体音频设置");
                 }
                 boolean ready = action == RouteGuard.Action.PLAY;
-                boolean paused = selfSpeaking;
+                long now = SystemClock.elapsedRealtime();
+                if (ready) voiceDetector.offer(input, now);
+                boolean enrolling = voiceDetector.enrolling();
+                boolean suppressed = voiceDetector.suppress(now);
+                boolean paused = enrolling || suppressed;
                 if (paused != wasPaused) {
                     pipeline.setPaused(paused);
-                    synchronized (outputLock) {
-                        if (!running) break;
-                        playback.setVolume(paused ? 0 : 1);
-                        playback.pause(); playback.flush(); playback.play();
-                    }
                     wasPaused = paused;
                 }
-                if (paused) Arrays.fill(input, 0);
+                if (enrolling != wasEnrolling) {
+                    synchronized (outputLock) {
+                        if (!running) break;
+                        playback.setVolume(enrolling ? 0 : 1);
+                        playback.pause(); playback.flush(); playback.play();
+                    }
+                    wasEnrolling = enrolling;
+                }
+                if (enrolling) Arrays.fill(input, 0);
                 ListeningSettings config = settings;
                 processor.process(input, output, config.reduction, config.environment, config.voice,
                         ready ? config.volume : 0);
@@ -240,9 +253,13 @@ public final class ListeningService extends Service {
                     if (!paused) {
                         pipeline.offer(input);
                         pipeline.mix(output, config.volume * config.speechVolume);
-                    } else Arrays.fill(output, 0);
+                    }
+                    if (enrolling) Arrays.fill(output, 0);
+                    else voiceDetector.applyGain(output, suppressed);
                     routeConfirmed = true;
-                    status = paused ? "自己说话中 · 已暂停全部回放" : "正在聆听 · " + outputDevice.getProductName();
+                    status = enrolling ? "正在录入声纹 · 全部回放已暂停"
+                            : suppressed ? "匹配到本人声纹 · 已压低全部返听"
+                            : "正在聆听 · " + outputDevice.getProductName();
                     level = processor.inputLevel();
                 }
                 int written = 0;
@@ -299,10 +316,10 @@ public final class ListeningService extends Service {
         stopping = true;
         running = false;
         active = false;
-        selfSpeaking = false;
         level = 0;
         status = message;
         if (pipeline != null) pipeline.close();
+        if (voiceDetector != null) voiceDetector.close();
         silence();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
@@ -320,11 +337,12 @@ public final class ListeningService extends Service {
 
     @Override public void onDestroy() {
         if (running) status = "后台服务已停止，请手动重新开始";
-        selfSpeaking = false;
         running = false;
         active = false;
         level = 0;
         if (pipeline != null) pipeline.close();
+        if (voiceDetector != null) voiceDetector.close();
+        if (selfVoice == voiceDetector) selfVoice = null;
         if (speech == pipeline) speech = null;
         silence();
         manager.unregisterAudioDeviceCallback(devices);
