@@ -1,0 +1,28 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'dev.linzhao.listen'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'dev.linzhao.listen'
+        minSdk 28
+        targetSdk 35
+        versionCode 2
+        versionName '0.2.0'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildTypes {
+        release { minifyEnabled false }
+    }
+    androidResources { noCompress += ['onnx', 'fst', 'far'] }
+}
+
+dependencies {
+    implementation files('libs/sherpa-onnx-2.0.4.aar')
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.1.21'
+    testImplementation 'junit:junit:4.13.2'
+}

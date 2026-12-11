@@ -1,0 +1,13 @@
+.gradle/
+.idea/
+local.properties
+**/build/
+*.iml
+!gradle/wrapper/gradle-wrapper.jar
+dist/
+app/libs/*.aar
+app/src/main/assets/models/
+.model-cache/
+.DS_Store
+*.jks
+*.keystore
