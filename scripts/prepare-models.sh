@@ -4,6 +4,7 @@ set -euo pipefail
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 cache_dir="${QINGTING_MODEL_CACHE:-$project_dir/.model-cache}"
 mkdir -p "$cache_dir" "$project_dir/app/libs" "$project_dir/app/src/main/assets/models/asr" "$project_dir/app/src/main/assets/models/tts"
+mkdir -p "$project_dir/app/src/main/assets/models/speaker"
 
 verify() {
     local actual
@@ -33,10 +34,14 @@ fetch asr.tar.bz2 \
 fetch tts.tar.bz2 \
     https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-icefall-zh-aishell3.tar.bz2 \
     ab468db3a3308cdd861495e0db2f25d79418a0c00639f74944c7cdf5dd8c6ec1
+fetch self-speaker.onnx \
+    https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx \
+    e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25
 
 tar -xjf "$cache_dir/asr.tar.bz2" -C "$cache_dir"
 tar -xjf "$cache_dir/tts.tar.bz2" -C "$cache_dir"
 cp "$cache_dir/sherpa-onnx-2.0.4.aar" "$project_dir/app/libs/"
+cp "$cache_dir/self-speaker.onnx" "$project_dir/app/src/main/assets/models/speaker/model.onnx"
 for file in encoder.int8.onnx decoder.onnx joiner.int8.onnx tokens.txt; do
     cp "$cache_dir/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/$file" "$project_dir/app/src/main/assets/models/asr/"
 done
