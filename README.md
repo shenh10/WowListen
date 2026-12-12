@@ -33,7 +33,24 @@ bash scripts/prepare-models.sh
 
 APK 输出：`app/build/outputs/apk/debug/app-debug.apk`。
 
-模型与 sherpa-onnx AAR 不进入 Git。准备脚本下载固定版本并验证 SHA-256；可设置 `QINGTING_MODEL_CACHE` 指定下载缓存。应用本身无联网权限，下载仅发生在构建准备阶段。Gradle Wrapper 也配置了发行包校验和。
+模型与 sherpa-onnx AAR 不进入 Git。准备脚本下载固定版本并验证 SHA-256；可设置 `QINGTING_MODEL_CACHE` 指定下载缓存。音频处理离线，0.4.0 起仅应用更新功能联网。Gradle Wrapper 也配置了发行包校验和。
+
+## 应用内更新（0.4.0 起）
+
+打开应用时每隔至少 6 小时检查 GitHub 最新正式 Release，可关闭自动检查或手动检查。发现新版后显示说明与大小，由用户启动下载；系统 DownloadManager 处理下载，关闭应用后仍可继续。重新打开可恢复进度及校验。安装前验证 SHA-256、大小、包名、递增 versionCode 和当前签名；不一致时拒绝更新，避免覆盖错误应用或签名冲突。
+
+首次安装带更新入口的版本需要手动操作，后续版本可在应用中下载。安装仍需 Android 系统确认及“允许安装未知应用”权限；安装前需停止聆听。关闭应用时不会定时检查，也不会静默安装。GitHub 不可达时显示可重试错误。
+
+当前测试包沿用原电脑的调试签名，保持原版 0.3.0 的覆盖安装兼容。飞书会话打出的独立签名包不能用本包覆盖。后续发布须保存并使用同一密钥，不能让临时 CI 自动生成新调试密钥。密钥不得入库；更换正式签名需另行迁移。
+
+发布步骤（JDK 17 / Android SDK / Node / gh）：
+
+1. 修改 `app/build.gradle`，递增 `versionCode` 并设置 `versionName`。用相同密钥构建和验证 APK。
+2. 将 APK 命名为 `dist/WowListen-VERSION-arm64.apk`，编写版本说明文本。
+3. `node scripts/create-update.mjs dist/WowListen-VERSION-arm64.apk VERSION_CODE VERSION NOTES_FILE`
+4. `gh release create vVERSION dist/WowListen-VERSION-arm64.apk dist/update.json --repo shenh10/WowListen --target COMMIT --title 'WowListen VERSION' --notes-file NOTES_FILE`
+
+发布需包含 APK 与 `update.json`，不能是 draft/prerelease；版本标签为 `vVERSION`。客户端只接受本仓库 Release 地址。首次升级 0.4.0 会将旧“字幕＋复述”选择迁移至“仅字幕”，此后仍可手动重新启用复述。此版本并不宣称修好了本人返音。
 
 ## 模型与依赖
 
