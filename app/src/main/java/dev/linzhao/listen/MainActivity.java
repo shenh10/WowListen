@@ -57,6 +57,9 @@ public final class MainActivity extends Activity {
     private ProgressBar meter;
     private SeekBar reduction, environment, voice, volume;
     private boolean awaitingStart;
+    private AppUpdater updater;
+    private TextView updateStatus;
+    private Button updateAction, cancelUpdate;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             boolean active = ListeningService.active;
@@ -82,6 +85,13 @@ public final class MainActivity extends Activity {
             String voiceText = detector == null ? (hasVoice ? "已保存本机声纹" : "尚未录入你的声音") : detector.status();
             if (!selfVoiceStatus.getText().toString().equals(voiceText)) selfVoiceStatus.setText(voiceText);
             enrollVoice.setText(detector != null && detector.enrolling() ? "取消录入" : "录入 / 更新我的声音（10 秒）");
+            updater.poll();
+            updateStatus.setText(updater.status());
+            updateAction.setEnabled(!updater.busy());
+            updateAction.setText(updater.ready() ? "安装更新" : updater.downloading() ? "正在下载…"
+                    : updater.release() != null ? "查看新版并下载" : "检查更新");
+            cancelUpdate.setVisibility(updater.downloading() ? View.VISIBLE : View.GONE);
+            cancelUpdate.setEnabled(!updater.busy());
             handler.postDelayed(this, 300);
         }
     };
@@ -94,6 +104,12 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         audio = getSystemService(AudioManager.class);
         prefs = getSharedPreferences("listening", MODE_PRIVATE);
+        if (!prefs.getBoolean("update040Migrated", false)) {
+            SharedPreferences.Editor migration = prefs.edit().putBoolean("update040Migrated", true);
+            if (prefs.getInt("speechMode", 0) == 2) migration.putInt("speechMode", 1);
+            migration.apply();
+        }
+        updater = AppUpdater.get(this);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -275,8 +291,36 @@ public final class MainActivity extends Activity {
         help.setOnClickListener(view -> showHelp());
         root.addView(help, new LinearLayout.LayoutParams(-1, dp(52)));
         spacer(root, 16);
-        root.addView(text("本机处理 · 不保存原始录音 · 声纹可删除 · 无联网权限\n" + Build.MANUFACTURER + " " + Build.MODEL
-                + " · Android " + Build.VERSION.RELEASE + " · v0.3.0 · ARM64", 12, MUTED, false));
+        root.addView(text("应用更新", 18, INK, true));
+        Switch autoUpdate = new Switch(this);
+        autoUpdate.setText("打开应用时自动检查更新"); autoUpdate.setTextColor(INK);
+        autoUpdate.setMinHeight(dp(48)); autoUpdate.setChecked(updater.autoCheck());
+        autoUpdate.setOnCheckedChangeListener((button, checked) -> updater.setAutoCheck(checked));
+        root.addView(autoUpdate);
+        updateStatus = text(updater.status(), 13, MUTED, false); root.addView(updateStatus);
+        spacer(root, 8);
+        updateAction = button("检查更新", GREEN, Color.WHITE);
+        updateAction.setOnClickListener(view -> {
+            if (updater.busy()) return;
+            if (updater.ready()) updater.install(this);
+            else if (!updater.downloading() && updater.release() != null) {
+                UpdateRelease release = updater.release();
+                new AlertDialog.Builder(this).setTitle("更新到 " + release.versionName)
+                        .setMessage(release.notes + "\n\n安装包约 " + (release.size / 1024 / 1024)
+                                + " MB，下载会消耗流量。下载后校验签名并由系统确认安装。")
+                        .setNegativeButton("暂不更新", null)
+                        .setPositiveButton("下载更新", (dialog, which) -> updater.download()).show();
+            } else updater.check(true);
+        });
+        root.addView(updateAction, new LinearLayout.LayoutParams(-1, dp(52)));
+        cancelUpdate = button("取消下载", Color.rgb(229, 233, 225), GREEN);
+        cancelUpdate.setVisibility(View.GONE);
+        cancelUpdate.setOnClickListener(view -> updater.cancel());
+        root.addView(cancelUpdate, new LinearLayout.LayoutParams(-1, dp(48)));
+        root.addView(text("自动检查间隔 6 小时。仅连接 GitHub 检查和下载更新；声音和声纹不上传。安装需系统确认。", 12, MUTED, false));
+        spacer(root, 16);
+        root.addView(text("音频本机处理 · 不保存原始录音 · 声纹可删除\n" + Build.MANUFACTURER + " " + Build.MODEL
+                + " · Android " + Build.VERSION.RELEASE + " · v" + updater.version() + " · ARM64", 12, MUTED, false));
     }
 
     private void showEnrollment() {
@@ -418,7 +462,7 @@ public final class MainActivity extends Activity {
                         + "字幕与复述：内置 sherpa-onnx 2.0.4、中文 Zipformer 流式识别和 AISHELL3 VITS 合成模型。"
                         + "首次加载需要等待；只朗读停顿后或约八秒分段确认的文字，识别错误也可能被读出。复述使用固定音色，并不还原说话人。"
                         + "长句或过时内容会跳过朗读，界面会提示。环境声不会因复述而自动静音。\n\n"
-                        + "字幕只留最近三段和当前未确认文字，停止聆听即清空。模型随安装包提供，使用时不联网。\n\n"
+                        + "字幕只留最近三段和当前未确认文字，停止聆听即清空。模型随安装包提供，音频处理不联网；应用更新会连接 GitHub。\n\n"
                         + "蓝牙延迟取决于手机、耳机及编解码，无法靠应用消除；如回声或口型不同步明显，可试有线/USB耳机。\n\n"
                         + "小米后台：若锁屏后停止，可在系统应用设置中允许后台运行，并将电池策略设为不限制（名称随 HyperOS 版本变化）。"
                         + "保持聆听通知可见。通话、耳机断开或系统收回音频时需要手动重新开始。")
@@ -435,6 +479,7 @@ public final class MainActivity extends Activity {
         audio.registerAudioDeviceCallback(deviceCallback, handler);
         refreshDevices();
         handler.post(refresh);
+        updater.check(false);
     }
 
     @Override protected void onPause() {
